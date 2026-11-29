@@ -9,17 +9,23 @@ FROM runpod/worker-comfyui:${BASE_TAG}
 # RUN comfy node install comfyui-manager
 # RUN comfy node install efficiency-nodes-comfyui
 
-# ── Model downloads ───────────────────────────────────────────────────────────
-# Uncomment and replace with a real, publicly accessible URL.
-# Check the model license before use.
-#
-# RUN comfy model download \
-#       --url https://example.org/pixel-art-xl.safetensors \
-#       --relative-path models/checkpoints \
-#       --filename pixel-art-xl.safetensors
-#
-# For large models, prefer a RunPod Network Volume instead of baking
-# weights into the image (keeps image size small and rebuilds fast).
+# ── Models: downloaded at container start, NOT baked into the image ──────────
+# Format: "subdir|filename|url" entries separated by ";"
+# Override MODEL_URLS in the RunPod endpoint env vars to use another source
+# (Hugging Face, S3/R2, Civitai, ...). Set HF_TOKEN / CIVITAI_TOKEN if needed.
+# Attach a Network Volume to download only once.
+#   - SDXL 1.0 base (~6.9 GB), Pixel Art XL LoRA (~171 MB, trigger: "pixel art"),
+#     SDXL VAE fp16 fix (~335 MB)
+# Check each model's license before use.
+ENV MODEL_URLS="checkpoints|sd_xl_base_1.0.safetensors|https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/resolve/main/sd_xl_base_1.0.safetensors;\
+loras|pixel-art-xl.safetensors|https://huggingface.co/nerijs/pixel-art-xl/resolve/main/pixel-art-xl.safetensors;\
+vae|sdxl_vae_fp16_fix.safetensors|https://huggingface.co/madebyollin/sdxl-vae-fp16-fix/resolve/main/sdxl.vae.safetensors"
+
+COPY download_models.sh /download_models.sh
+RUN chmod +x /download_models.sh
+
+# Download models (skips files that already exist), then start the worker
+CMD ["/bin/bash", "-c", "/download_models.sh && exec /start.sh"]
 
 # ── Labels ────────────────────────────────────────────────────────────────────
 LABEL org.opencontainers.image.source="https://github.com/RageOfFire/rof-pixel-docker"
