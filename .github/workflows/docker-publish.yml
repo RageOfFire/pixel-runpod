@@ -4,166 +4,123 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: "Which image to build"
+        description: "Build image nào"
         required: true
-        default: "both"
+        default: "serverless"
         type: choice
-        options:
-          - both
-          - image
-          - video
+        options: [serverless, pod, both]
+      checkpoint_ids:
+        description: "[serverless] Civitai Model Version ID của checkpoint (cách nhau bằng dấu cách)"
+        required: false
+        default: ""
+        type: string
+      lora_ids:
+        description: "[serverless] Civitai Model Version ID của LoRA (cách nhau bằng dấu cách)"
+        required: false
+        default: ""
+        type: string
       base_tag:
-        description: "worker-comfyui base tag (check releases page)"
+        description: "[serverless] tag worker-comfyui (xem trang releases)"
         required: true
         default: "5.1.0-base"
         type: string
       image_tag:
-        description: "Tag to apply to the output image"
+        description: "Tag gán cho image output"
         required: true
         default: "latest"
         type: string
 
   push:
-    branches: [ main ]
+    branches: [main]
     paths:
-      - "image/Dockerfile"
-      - "video/Dockerfile"
+      - "serverless/**"
+      - "pod/**"
+      - ".github/workflows/docker-publish.yml"
 
 env:
   REGISTRY: ghcr.io
-  OWNER: ${{ github.repository_owner }}
 
 jobs:
-  # ═══════════════════════════════════════════════════════════
-  # IMAGE endpoint
-  # ═══════════════════════════════════════════════════════════
-  image-endpoint:
-    name: "🖼️ Image Endpoint"
+  serverless:
+    name: Serverless image
     runs-on: ubuntu-latest
-    if: >
-      github.event_name == 'push' ||
-      inputs.target == 'both' ||
-      inputs.target == 'image'
-
+    if: github.event_name == 'push' || inputs.target == 'serverless' || inputs.target == 'both'
     permissions:
       contents: read
       packages: write
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
+      - name: Dọn ổ đĩa runner (checkpoint SDXL ~6.5GB)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force || true
+          df -h /
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Resolve tags
-        id: tags
+        id: t
         run: |
-          OWNER=$(echo "${{ env.OWNER }}" | tr '[:upper:]' '[:lower:]')
-          IMAGE="${{ env.REGISTRY }}/${OWNER}/rof-pixel-image"
-          TAG="${{ inputs.image_tag || 'latest' }}"
-          SHA="sha-$(echo ${{ github.sha }} | cut -c1-7)"
-          echo "image=${IMAGE}" >> $GITHUB_OUTPUT
-          echo "tags=${IMAGE}:${TAG},${IMAGE}:${SHA}" >> $GITHUB_OUTPUT
-          echo "tag=${TAG}" >> $GITHUB_OUTPUT
-
-      - name: Build and push
-        uses: docker/build-push-action@v6
+          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          # push tự động chỉ build bản KHÔNG có model -> tag "base", không đè tag có model
+          echo "image=${{ env.REGISTRY }}/${OWNER}/rof-pixel-serverless" >> "$GITHUB_OUTPUT"
+          echo "tag=${{ inputs.image_tag || 'base' }}" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
         with:
-          context: image
-          file: image/Dockerfile
+          context: serverless
           platforms: linux/amd64
           push: true
-          tags: ${{ steps.tags.outputs.tags }}
+          tags: ${{ steps.t.outputs.image }}:${{ steps.t.outputs.tag }}
           build-args: |
             BASE_TAG=${{ inputs.base_tag || '5.1.0-base' }}
-          cache-from: type=gha,scope=rof-pixel-image
-          cache-to:   type=gha,scope=rof-pixel-image,mode=max
-
+            CHECKPOINT_IDS=${{ inputs.checkpoint_ids }}
+            LORA_IDS=${{ inputs.lora_ids }}
+          secrets: |
+            civitai_token=${{ secrets.CIVITAI_TOKEN }}
+          cache-from: type=gha,scope=rof-pixel-serverless
+          cache-to: type=gha,scope=rof-pixel-serverless,mode=max
       - name: Summary
         run: |
-          IMG="${{ steps.tags.outputs.image }}"
-          TAG="${{ steps.tags.outputs.tag }}"
-          echo "## 🖼️ Image Endpoint" >> $GITHUB_STEP_SUMMARY
-          echo "| | |" >> $GITHUB_STEP_SUMMARY
-          echo "|---|---|" >> $GITHUB_STEP_SUMMARY
-          echo "| Image | \`${IMG}:${TAG}\` |" >> $GITHUB_STEP_SUMMARY
-          echo "| Platform | \`linux/amd64\` |" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
-          echo "docker pull ${IMG}:${TAG}" >> $GITHUB_STEP_SUMMARY
-          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
+          echo "## Serverless image" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "${{ steps.t.outputs.image }}:${{ steps.t.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
 
-  # ═══════════════════════════════════════════════════════════
-  # VIDEO endpoint
-  # ═══════════════════════════════════════════════════════════
-  video-endpoint:
-    name: "🎬 Video Endpoint"
+  pod:
+    name: Pod image
     runs-on: ubuntu-latest
-    if: >
-      github.event_name == 'push' ||
-      inputs.target == 'both' ||
-      inputs.target == 'video'
-
+    if: github.event_name == 'push' || inputs.target == 'pod' || inputs.target == 'both'
     permissions:
       contents: read
       packages: write
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Resolve tags
-        id: tags
+        id: t
         run: |
-          OWNER=$(echo "${{ env.OWNER }}" | tr '[:upper:]' '[:lower:]')
-          IMAGE="${{ env.REGISTRY }}/${OWNER}/rof-pixel-video"
-          TAG="${{ inputs.image_tag || 'latest' }}"
-          SHA="sha-$(echo ${{ github.sha }} | cut -c1-7)"
-          echo "image=${IMAGE}" >> $GITHUB_OUTPUT
-          echo "tags=${IMAGE}:${TAG},${IMAGE}:${SHA}" >> $GITHUB_OUTPUT
-          echo "tag=${TAG}" >> $GITHUB_OUTPUT
-
-      - name: Build and push
-        uses: docker/build-push-action@v6
+          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          echo "image=${{ env.REGISTRY }}/${OWNER}/rof-pixel-pod" >> "$GITHUB_OUTPUT"
+          echo "tag=${{ inputs.image_tag || 'latest' }}" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
         with:
-          context: video
-          file: video/Dockerfile
+          context: pod
           platforms: linux/amd64
           push: true
-          tags: ${{ steps.tags.outputs.tags }}
-          build-args: |
-            BASE_TAG=${{ inputs.base_tag || '5.1.0-base' }}
-          cache-from: type=gha,scope=rof-pixel-video
-          cache-to:   type=gha,scope=rof-pixel-video,mode=max
-
+          tags: ${{ steps.t.outputs.image }}:${{ steps.t.outputs.tag }}
+          cache-from: type=gha,scope=rof-pixel-pod
+          cache-to: type=gha,scope=rof-pixel-pod,mode=max
       - name: Summary
         run: |
-          IMG="${{ steps.tags.outputs.image }}"
-          TAG="${{ steps.tags.outputs.tag }}"
-          echo "## 🎬 Video Endpoint" >> $GITHUB_STEP_SUMMARY
-          echo "| | |" >> $GITHUB_STEP_SUMMARY
-          echo "|---|---|" >> $GITHUB_STEP_SUMMARY
-          echo "| Image | \`${IMG}:${TAG}\` |" >> $GITHUB_STEP_SUMMARY
-          echo "| Platform | \`linux/amd64\` |" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
-          echo "docker pull ${IMG}:${TAG}" >> $GITHUB_STEP_SUMMARY
-          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
+          echo "## Pod image" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "${{ steps.t.outputs.image }}:${{ steps.t.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"

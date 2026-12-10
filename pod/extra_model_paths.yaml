@@ -1,0 +1,6 @@
+rof:
+    base_path: /workspace/models/
+    checkpoints: checkpoints/
+    loras: loras/
+    controlnet: controlnet/
+    vae: vae/
