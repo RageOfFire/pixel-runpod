@@ -61,6 +61,15 @@ jobs:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Ghi token Civitai ra file (cho phép rỗng)
+        env:
+          CIVITAI_TOKEN: ${{ secrets.CIVITAI_TOKEN }}
+        run: |
+          umask 077
+          printf '%s' "$CIVITAI_TOKEN" > "$RUNNER_TEMP/civitai_token"
+          if [ -z "$CIVITAI_TOKEN" ] && [ -n "${{ inputs.checkpoint_ids }}${{ inputs.lora_ids }}" ]; then
+            echo "::warning::Chưa đặt secret CIVITAI_TOKEN - model cần đăng nhập sẽ tải lỗi"
+          fi
       - name: Resolve tags
         id: t
         run: |
@@ -78,8 +87,8 @@ jobs:
             BASE_TAG=${{ inputs.base_tag || '5.1.0-base' }}
             CHECKPOINT_IDS=${{ inputs.checkpoint_ids }}
             LORA_IDS=${{ inputs.lora_ids }}
-          secrets: |
-            civitai_token=${{ secrets.CIVITAI_TOKEN }}
+          secret-files: |
+            civitai_token=${{ runner.temp }}/civitai_token
           cache-from: type=gha,scope=rof-pixel-serverless
           cache-to: type=gha,scope=rof-pixel-serverless,mode=max
       - name: Summary

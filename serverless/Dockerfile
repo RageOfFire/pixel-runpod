@@ -4,6 +4,10 @@
 ARG BASE_TAG=5.1.0-base
 FROM runpod/worker-comfyui:${BASE_TAG}
 
+# Base image không có sẵn curl
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
 # Custom nodes (ComfyUI nằm ở /comfyui trong worker-comfyui)
 WORKDIR /comfyui/custom_nodes
 RUN git clone --depth 1 https://github.com/dimtoneff/ComfyUI-PixelArt-Detector.git \
