@@ -1,13 +1,14 @@
 # rof-pixel-docker
 
-Docker image cho **RunPod Serverless** tạo **sprite / animation pixel art bằng AI**: ComfyUI chạy trên GPU thuê theo giây, model tải từ **Civitai** ngay lúc build, điều khiển pose bằng **ControlNet OpenPose XL**, hạ về pixel thật bằng **PixelArt-Detector**, chỉnh cuối trong **Aseprite**.
+Docker image cho **RunPod Serverless** tạo **sprite / animation pixel art bằng AI**: ComfyUI chạy trên GPU thuê theo giây, model tải từ **Civitai** (hoặc URL bất kỳ) **khi worker khởi động**, lưu trên Network Volume, điều khiển pose bằng **ControlNet OpenPose XL**, hạ về pixel thật bằng **PixelArt-Detector**, chỉnh cuối trong **Aseprite**.
 
 Image được build bằng GitHub Actions và đẩy lên **GitHub Container Registry**: `ghcr.io/rageoffire/rof-pixel-serverless`
 
 ```
 ├── serverless/
-│   ├── Dockerfile         ← worker-comfyui + nodes + ControlNet + model Civitai (build-time)
-│   └── civitai_get.sh     ← tải model Civitai bằng token (qua BuildKit secret)
+│   ├── Dockerfile         ← worker-comfyui + nodes + ControlNet (image nhẹ)
+│   ├── rof-entry.sh       ← khi worker khởi động: tải model theo biến môi trường MODELS
+│   └── civitai_get.sh     ← (tuỳ chọn) bake model Civitai vào image lúc build
 ├── tools/run_workflow.py  ← gọi endpoint từ máy bạn, lưu ảnh ra file
 └── .github/workflows/docker-publish.yml
 ```
@@ -38,7 +39,8 @@ Image được build bằng GitHub Actions và đẩy lên **GitHub Container Re
 | | Tối thiểu | Khuyến nghị |
 | --- | --- | --- |
 | GPU NVIDIA (CUDA 12.x) | 16 GB VRAM | 24 GB (RTX 3090 / 4090 / L4 / A5000) |
-| Container disk | 30 GB | 40 GB (image đã chứa model, tăng theo số model) |
+| Container disk | 20 GB | 30 GB |
+| Network Volume (nên có) | 30 GB | 50 GB (cùng region với endpoint) |
 
 Chi phí đổi theo thời điểm, xem trang giá RunPod. Serverless chỉ tính tiền khi có job chạy.
 
@@ -53,26 +55,55 @@ Chi phí đổi theo thời điểm, xem trang giá RunPod. Serverless chỉ tí
 
 ---
 
-## 3. Build image có model
+## 3. Build image (nhẹ, không chứa model)
 
-**Actions → Build & Push Serverless image to GHCR → Run workflow**
+**Actions → Build & Push Serverless image to GHCR → Run workflow**, để trống `checkpoint_ids` và `lora_ids`.
 
 | Input | Ví dụ | Ý nghĩa |
 | --- | --- | --- |
-| `checkpoint_ids` | `123456` | Version ID checkpoint (nhiều ID: cách nhau bằng dấu cách) |
-| `lora_ids` | `135931 234567` | Version ID các LoRA |
+| `checkpoint_ids`, `lora_ids` | *(để trống)* | Chỉ điền nếu muốn **bake** model vào image (không khuyến nghị, xem mục 3b) |
 | `base_tag` | `5.1.0-base` | Tag [worker-comfyui](https://github.com/runpod-workers/worker-comfyui/releases) |
 | `image_tag` | `v1` | Tag của image đầu ra |
 
-Xem log bước build để biết **tên file model thật** (dòng `ls -la`); bạn cần tên này trong workflow.
+> Khi push lên `main`, workflow tự build tag `base` (không model). Bạn có thể dùng luôn tag này: `ghcr.io/rageoffire/rof-pixel-serverless:base`.
 
-> Khi push lên `main`, workflow tự build bản **không có model** với tag `base` để kiểm tra Dockerfile; tag này không đè lên tag có model.
+Sau khi build, workflow kiểm tra image có `/start.sh` của worker gốc và `/rof-entry.sh`. Nếu bước đó đỏ, **đừng deploy** và gửi log cho mình.
 
-## 4. Tạo endpoint
+## 4. Tạo endpoint, đưa link model vào RunPod
 
-1. RunPod → Serverless → **New Endpoint** → Container Image: `ghcr.io/rageoffire/rof-pixel-serverless:v1`
-2. Chọn GPU ≥ 16 GB VRAM (khuyến nghị 24 GB). Active Workers = 0; bật FlashBoot nếu muốn cold start nhanh hơn.
-3. Ghi lại **Endpoint ID**.
+1. **Storage → New Network Volume** (30–50 GB), chọn region có GPU bạn cần.
+2. **Serverless → New Endpoint**:
+   - Container Image: `ghcr.io/rageoffire/rof-pixel-serverless:base` (hoặc tag bạn build)
+   - GPU ≥ 16 GB VRAM (khuyến nghị 24 GB), Active Workers = 0
+   - **Advanced → Select Network Volume**: chọn volume ở bước 1
+3. **Environment Variables** của endpoint:
+
+| Biến | Ví dụ | Ý nghĩa |
+| --- | --- | --- |
+| `MODELS` | `checkpoints=123456 loras=135931 loras=234567` | Danh sách `thư_mục=nguồn`, cách nhau bằng dấu cách, dấu phẩy hoặc xuống dòng |
+| `CIVITAI_TOKEN` | API key Civitai | Gửi cho civitai.com khi tải |
+| `HF_TOKEN` | *(tuỳ chọn)* | Cần nếu tải model HuggingFace gated/private |
+
+**Cú pháp `MODELS`**
+
+- `nguồn` là **Civitai Model Version ID** (số `modelVersionId` trong URL trang model) hoặc **URL tải trực tiếp** bất kỳ (Civitai, HuggingFace, ...).
+- `thư_mục` là thư mục con của `models/` trong ComfyUI: `checkpoints`, `loras`, `controlnet`, `vae`, `embeddings`, `upscale_models`, ...
+- Ví dụ trộn nhiều nguồn:
+  ```
+  checkpoints=123456
+  loras=135931
+  loras=https://huggingface.co/user/repo/resolve/main/my_lora.safetensors
+  ```
+
+**Cách hoạt động**
+- Lần đầu worker khởi động, nó tải model vào Network Volume (`/runpod-volume/models/...`) rồi mới nhận job. Lần này sẽ **lâu** (vài phút, tuỳ dung lượng và tốc độ mạng).
+- Các lần sau, model đã có trên volume nên tự bỏ qua. Nhiều worker khởi động cùng lúc sẽ chờ nhau, không tải trùng.
+- Muốn đổi model: sửa biến `MODELS`, không cần build lại. Model cũ vẫn nằm trên volume (xóa tay nếu muốn dọn).
+- Tên file model trong ComfyUI là tên Civitai/HF đặt; xem log worker (dòng `[rof] xong: ...`) để biết tên chính xác khi viết workflow.
+- **Không gắn volume** thì model nằm trong worker và bị tải lại **mỗi lần** worker khởi động. Rất chậm và tốn tiền, nên luôn gắn volume.
+
+### 3b. (Tuỳ chọn) Bake model vào image
+Nếu bạn vẫn muốn model nằm sẵn trong image (không cần volume), thêm secret `CIVITAI_TOKEN` trên GitHub và nhập `checkpoint_ids`/`lora_ids` khi chạy workflow. Image sẽ nặng thêm vài GB và build lâu hơn.
 
 ## 5. Gọi API
 
@@ -103,16 +134,18 @@ Hoặc gọi trực tiếp: `POST https://api.runpod.ai/v2/<ENDPOINT_ID>/runsync
 
 | Triệu chứng | Nguyên nhân thường gặp |
 | --- | --- |
-| Build lỗi 401/403 khi tải Civitai | Thiếu/sai secret `CIVITAI_TOKEN`, hoặc Version ID sai |
-| Build hết dung lượng | Quá nhiều model trong một image; giảm bớt model |
+| Log worker có `LỖI: tải thất bại` | Sai ID/URL, thiếu `CIVITAI_TOKEN`/`HF_TOKEN`, hoặc model yêu cầu đồng ý điều khoản trên trang Civitai |
+| Log worker có `CẢNH BÁO: không thấy Network Volume` | Endpoint chưa gắn Network Volume |
+| Worker không bao giờ sẵn sàng | Đang tải model lớn lần đầu; xem log, hoặc tăng timeout khởi tạo nếu RunPod có giới hạn |
+| Build (bake model) lỗi 401/403 / hết dung lượng | Thiếu secret `CIVITAI_TOKEN` hoặc quá nhiều model trong image |
 | RunPod không pull được image | Package `ghcr.io` đang private mà chưa thêm Container Registry Auth |
 | ComfyUI báo không thấy model | Tên file trong workflow khác tên file thật (xem log build) |
-| Job chạy lâu ở lần đầu | Cold start: worker phải kéo image lớn; dùng FlashBoot hoặc Active Workers ≥ 1 |
+| Job chạy lâu ở lần đầu | Cold start: worker phải kéo image và (lần đầu) tải model; dùng FlashBoot hoặc Active Workers ≥ 1 |
 
 ## 8. Bảo mật
 
 - **Không dán token vào chat, commit hay Dockerfile.** Dùng GitHub Secrets / RunPod Secrets.
-- Token Civitai chỉ tồn tại trong bước build (BuildKit secret) và không nằm trong image.
+- Token Civitai/HuggingFace đặt trong **Environment Variables của endpoint RunPod** (hoặc RunPod Secrets), không nằm trong image hay repo.
 - File `.env*` đã nằm trong `.gitignore`.
 
 ## Tham khảo

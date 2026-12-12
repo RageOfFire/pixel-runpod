@@ -31,6 +31,11 @@ RUN --mount=type=secret,id=civitai_token \
     for id in ${LORA_IDS};       do /tmp/civitai_get.sh "$id" /comfyui/models/loras;       done && \
     rm -f /tmp/civitai_get.sh
 
+# Entry point: tải model theo biến môi trường MODELS (xem rof-entry.sh) rồi chạy worker gốc
+COPY rof-entry.sh /rof-entry.sh
+RUN chmod +x /rof-entry.sh
+CMD ["/rof-entry.sh"]
+
 WORKDIR /
 LABEL org.opencontainers.image.source="https://github.com/RageOfFire/rof-pixel-docker"
 LABEL org.opencontainers.image.description="ComfyUI RunPod Serverless worker - pixel art (Civitai models baked at build)"

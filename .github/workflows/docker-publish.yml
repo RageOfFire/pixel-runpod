@@ -83,6 +83,14 @@ jobs:
             civitai_token=${{ runner.temp }}/civitai_token
           cache-from: type=gha,scope=rof-pixel-serverless
           cache-to: type=gha,scope=rof-pixel-serverless,mode=max
+      - name: Kiểm tra image (entry point + /start.sh của worker gốc)
+        run: |
+          IMG="${{ steps.t.outputs.image }}:${{ steps.t.outputs.tag }}"
+          docker pull "$IMG" >/dev/null
+          docker inspect --format 'Entrypoint={{json .Config.Entrypoint}} Cmd={{json .Config.Cmd}}' "$IMG" | tee /tmp/cfg.txt
+          docker run --rm --entrypoint /bin/sh "$IMG" -c 'test -x /start.sh && test -x /rof-entry.sh && command -v curl >/dev/null && echo "OK: /start.sh, /rof-entry.sh, curl đều có"'
+          echo "## Kiểm tra image" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"; cat /tmp/cfg.txt >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"
       - name: Summary
         run: |
           echo "## Serverless image" >> "$GITHUB_STEP_SUMMARY"
