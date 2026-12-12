@@ -1,26 +1,20 @@
-name: Build & Push to GHCR
+name: Build & Push Serverless image to GHCR
 
 on:
   workflow_dispatch:
     inputs:
-      target:
-        description: "Build image nào"
-        required: true
-        default: "serverless"
-        type: choice
-        options: [serverless, pod, both]
       checkpoint_ids:
-        description: "[serverless] Civitai Model Version ID của checkpoint (cách nhau bằng dấu cách)"
+        description: "Civitai Model Version ID của checkpoint (nhiều ID: cách nhau bằng dấu cách)"
         required: false
         default: ""
         type: string
       lora_ids:
-        description: "[serverless] Civitai Model Version ID của LoRA (cách nhau bằng dấu cách)"
+        description: "Civitai Model Version ID của LoRA (cách nhau bằng dấu cách)"
         required: false
         default: ""
         type: string
       base_tag:
-        description: "[serverless] tag worker-comfyui (xem trang releases)"
+        description: "Tag worker-comfyui (xem trang releases)"
         required: true
         default: "5.1.0-base"
         type: string
@@ -34,7 +28,6 @@ on:
     branches: [main]
     paths:
       - "serverless/**"
-      - "pod/**"
       - ".github/workflows/docker-publish.yml"
 
 env:
@@ -44,7 +37,6 @@ jobs:
   serverless:
     name: Serverless image
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' || inputs.target == 'serverless' || inputs.target == 'both'
     permissions:
       contents: read
       packages: write
@@ -94,42 +86,6 @@ jobs:
       - name: Summary
         run: |
           echo "## Serverless image" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          echo "${{ steps.t.outputs.image }}:${{ steps.t.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-
-  pod:
-    name: Pod image
-    runs-on: ubuntu-latest
-    if: github.event_name == 'push' || inputs.target == 'pod' || inputs.target == 'both'
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Resolve tags
-        id: t
-        run: |
-          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
-          echo "image=${{ env.REGISTRY }}/${OWNER}/rof-pixel-pod" >> "$GITHUB_OUTPUT"
-          echo "tag=${{ inputs.image_tag || 'latest' }}" >> "$GITHUB_OUTPUT"
-      - uses: docker/build-push-action@v6
-        with:
-          context: pod
-          platforms: linux/amd64
-          push: true
-          tags: ${{ steps.t.outputs.image }}:${{ steps.t.outputs.tag }}
-          cache-from: type=gha,scope=rof-pixel-pod
-          cache-to: type=gha,scope=rof-pixel-pod,mode=max
-      - name: Summary
-        run: |
-          echo "## Pod image" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           echo "${{ steps.t.outputs.image }}:${{ steps.t.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
