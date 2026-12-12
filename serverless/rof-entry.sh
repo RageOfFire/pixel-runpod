@@ -1,9 +1,13 @@
 #!/bin/bash
 # Entry point: tải model theo biến môi trường MODELS, rồi chạy worker-comfyui gốc (/start.sh).
 #
-# MODELS = danh sách "thư_mục=nguồn", cách nhau bằng dấu cách / dấu phẩy / xuống dòng
+# Mỗi loại model một biến riêng; mỗi biến chứa một hoặc nhiều nguồn, cách nhau bằng dấu cách / dấu phẩy / xuống dòng:
+#   CHECKPOINTS = 123456
+#   LORAS       = 135931 234567 https://huggingface.co/user/repo/resolve/main/x.safetensors
+#   CONTROLNETS = ...   (thư mục controlnet)
+#   VAES        = ...   (thư mục vae)
 #   nguồn = Civitai Model Version ID (số)  hoặc  URL tải trực tiếp (Civitai, HuggingFace, ...)
-#   ví dụ: checkpoints=123456 loras=135931 loras=https://huggingface.co/user/repo/resolve/main/x.safetensors
+# MODELS (tuỳ chọn) = "thư_mục=nguồn ..." cho thư mục khác, ví dụ: upscale_models=https://...
 # CIVITAI_TOKEN : API key Civitai (gửi cho civitai.com)
 # HF_TOKEN      : token HuggingFace (gửi cho huggingface.co, cần với model gated/private)
 #
@@ -34,7 +38,7 @@ acquire() {
 release() { rmdir "$LOCK" 2>/dev/null || true; }
 
 fetch() {   # $1 = thư mục con của models/, $2 = URL hoặc Civitai version ID
-  local folder="$1" val="$2" url key marker tmp
+  local folder="$1" val="$2" url key marker tmp name
   case "$val" in
     http://*|https://*) url="$val" ;;
     ''|*[!0-9]*) log "bỏ qua mục không hợp lệ: $folder=$val"; return 0 ;;
@@ -58,13 +62,19 @@ fetch() {   # $1 = thư mục con của models/, $2 = URL hoặc Civitai version
   log "tải $folder <- $url"
   if (cd "$tmp" && curl -fL -sS --retry 3 --retry-delay 5 -OJ ${auth[@]+"${auth[@]}"} "$url") \
      && [ "$(ls -A "$tmp" | wc -l)" -eq 1 ]; then
-    mv "$tmp"/* "$ROOT/$folder"/ && touch "$marker" && log "xong: $(ls "$ROOT/$folder" | tail -n 1)"
+    name=$(ls "$tmp")
+    mv "$tmp"/* "$ROOT/$folder"/ && touch "$marker" && log "xong: $folder/$name"
   else
     log "LỖI: tải thất bại ($folder <- $url). Kiểm tra ID/URL và token."
   fi
   rm -rf "$tmp"
   release
 }
+
+for spec in checkpoints:CHECKPOINTS loras:LORAS controlnet:CONTROLNETS vae:VAES; do
+  folder="${spec%%:*}"; var="${spec##*:}"
+  for v in $(printf '%s' "${!var:-}" | tr ',\n\r' '   '); do fetch "$folder" "$v"; done
+done
 
 for item in $(printf '%s' "${MODELS:-}" | tr ',\n\r' '   '); do
   case "$item" in

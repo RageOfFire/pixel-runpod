@@ -80,26 +80,25 @@ Sau khi build, workflow kiểm tra image có `/start.sh` của worker gốc và 
 
 | Biến | Ví dụ | Ý nghĩa |
 | --- | --- | --- |
-| `MODELS` | `checkpoints=123456 loras=135931 loras=234567` | Danh sách `thư_mục=nguồn`, cách nhau bằng dấu cách, dấu phẩy hoặc xuống dòng |
+| `CHECKPOINTS` | `123456` | Checkpoint (thư mục `checkpoints`) |
+| `LORAS` | `135931 234567` | LoRA (thư mục `loras`) |
+| `CONTROLNETS` | *(tuỳ chọn)* | ControlNet thêm (thư mục `controlnet`); OpenPose XL đã có sẵn trong image |
+| `VAES` | *(tuỳ chọn)* | VAE (thư mục `vae`) |
 | `CIVITAI_TOKEN` | API key Civitai | Gửi cho civitai.com khi tải |
 | `HF_TOKEN` | *(tuỳ chọn)* | Cần nếu tải model HuggingFace gated/private |
+| `MODELS` | `upscale_models=https://...` | *(tuỳ chọn)* Cho thư mục khác, dạng `thư_mục=nguồn` |
 
-**Cú pháp `MODELS`**
+**Cú pháp**
 
-- `nguồn` là **Civitai Model Version ID** (số `modelVersionId` trong URL trang model) hoặc **URL tải trực tiếp** bất kỳ (Civitai, HuggingFace, ...).
-- `thư_mục` là thư mục con của `models/` trong ComfyUI: `checkpoints`, `loras`, `controlnet`, `vae`, `embeddings`, `upscale_models`, ...
-- Ví dụ trộn nhiều nguồn:
-  ```
-  checkpoints=123456
-  loras=135931
-  loras=https://huggingface.co/user/repo/resolve/main/my_lora.safetensors
-  ```
+- Mỗi biến chứa một hoặc nhiều nguồn, cách nhau bằng dấu cách, dấu phẩy hoặc xuống dòng.
+- Mỗi nguồn là **Civitai Model Version ID** (số `modelVersionId` trong URL trang model) hoặc **URL tải trực tiếp** bất kỳ (Civitai, HuggingFace, ...).
+- Ví dụ `LORAS`: `135931 234567 https://huggingface.co/user/repo/resolve/main/my_lora.safetensors`
 
 **Cách hoạt động**
 - Lần đầu worker khởi động, nó tải model vào Network Volume (`/runpod-volume/models/...`) rồi mới nhận job. Lần này sẽ **lâu** (vài phút, tuỳ dung lượng và tốc độ mạng).
 - Các lần sau, model đã có trên volume nên tự bỏ qua. Nhiều worker khởi động cùng lúc sẽ chờ nhau, không tải trùng.
-- Muốn đổi model: sửa biến `MODELS`, không cần build lại. Model cũ vẫn nằm trên volume (xóa tay nếu muốn dọn).
-- Tên file model trong ComfyUI là tên Civitai/HF đặt; xem log worker (dòng `[rof] xong: ...`) để biết tên chính xác khi viết workflow.
+- Muốn đổi model: sửa các biến trên (`CHECKPOINTS`, `LORAS`, ...), không cần build lại. Model cũ vẫn nằm trên volume (xóa tay nếu muốn dọn).
+- Tên file model trong ComfyUI là tên Civitai/HF đặt; xem log worker (dòng `[rof] xong: loras/ten_file.safetensors`) để biết tên chính xác khi viết workflow.
 - **Không gắn volume** thì model nằm trong worker và bị tải lại **mỗi lần** worker khởi động. Rất chậm và tốn tiền, nên luôn gắn volume.
 
 ### 3b. (Tuỳ chọn) Bake model vào image
