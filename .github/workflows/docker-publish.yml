@@ -82,7 +82,7 @@ jobs:
           secret-files: |
             civitai_token=${{ runner.temp }}/civitai_token
           cache-from: type=gha,scope=pixel-runpod
-          cache-to: type=gha,scope=pixel-runpod,mode=max
+          cache-to: type=gha,scope=pixel-runpod,mode=max,ignore-error=true
       - name: Kiểm tra image (entry point + /start.sh của worker gốc)
         run: |
           IMG="${{ steps.t.outputs.image }}:${{ steps.t.outputs.tag }}"
