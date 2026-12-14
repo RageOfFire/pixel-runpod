@@ -1,8 +1,8 @@
-# rof-pixel-docker
+# pixel-runpod
 
 Docker image cho **RunPod Serverless** tạo **sprite / animation pixel art bằng AI**: ComfyUI chạy trên GPU thuê theo giây, model tải từ **Civitai** (hoặc URL bất kỳ) **khi worker khởi động**, lưu trên Network Volume, điều khiển pose bằng **ControlNet OpenPose XL**, hạ về pixel thật bằng **PixelArt-Detector**, chỉnh cuối trong **Aseprite**.
 
-Image được build bằng GitHub Actions và đẩy lên **GitHub Container Registry**: `ghcr.io/rageoffire/rof-pixel-serverless`
+Image được build bằng GitHub Actions và đẩy lên **GitHub Container Registry**: `ghcr.io/rageoffire/pixel-runpod`
 
 ```
 ├── serverless/
@@ -65,7 +65,7 @@ Chi phí đổi theo thời điểm, xem trang giá RunPod. Serverless chỉ tí
 | `base_tag` | `5.1.0-base` | Tag [worker-comfyui](https://github.com/runpod-workers/worker-comfyui/releases) |
 | `image_tag` | `v1` | Tag của image đầu ra |
 
-> Khi push lên `main`, workflow tự build tag `base` (không model). Bạn có thể dùng luôn tag này: `ghcr.io/rageoffire/rof-pixel-serverless:base`.
+> Khi push lên `main`, workflow tự build tag `base` (không model). Bạn có thể dùng luôn tag này: `ghcr.io/rageoffire/pixel-runpod:base`.
 
 Sau khi build, workflow kiểm tra image có `/start.sh` của worker gốc và `/rof-entry.sh`. Nếu bước đó đỏ, **đừng deploy** và gửi log cho mình.
 
@@ -73,7 +73,7 @@ Sau khi build, workflow kiểm tra image có `/start.sh` của worker gốc và 
 
 1. **Storage → New Network Volume** (30–50 GB), chọn region có GPU bạn cần.
 2. **Serverless → New Endpoint**:
-   - Container Image: `ghcr.io/rageoffire/rof-pixel-serverless:base` (hoặc tag bạn build)
+   - Container Image: `ghcr.io/rageoffire/pixel-runpod:base` (hoặc tag bạn build)
    - GPU ≥ 16 GB VRAM (khuyến nghị 24 GB), Active Workers = 0
    - **Advanced → Select Network Volume**: chọn volume ở bước 1
 3. **Environment Variables** của endpoint:

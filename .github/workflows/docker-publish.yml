@@ -67,7 +67,7 @@ jobs:
         run: |
           OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
           # push tự động chỉ build bản KHÔNG có model -> tag "base", không đè tag có model
-          echo "image=${{ env.REGISTRY }}/${OWNER}/rof-pixel-serverless" >> "$GITHUB_OUTPUT"
+          echo "image=${{ env.REGISTRY }}/${OWNER}/pixel-runpod" >> "$GITHUB_OUTPUT"
           echo "tag=${{ inputs.image_tag || 'base' }}" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@v6
         with:
@@ -81,8 +81,8 @@ jobs:
             LORA_IDS=${{ inputs.lora_ids }}
           secret-files: |
             civitai_token=${{ runner.temp }}/civitai_token
-          cache-from: type=gha,scope=rof-pixel-serverless
-          cache-to: type=gha,scope=rof-pixel-serverless,mode=max
+          cache-from: type=gha,scope=pixel-runpod
+          cache-to: type=gha,scope=pixel-runpod,mode=max
       - name: Kiểm tra image (entry point + /start.sh của worker gốc)
         run: |
           IMG="${{ steps.t.outputs.image }}:${{ steps.t.outputs.tag }}"

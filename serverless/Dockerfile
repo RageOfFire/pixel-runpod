@@ -37,5 +37,5 @@ RUN chmod +x /rof-entry.sh
 CMD ["/rof-entry.sh"]
 
 WORKDIR /
-LABEL org.opencontainers.image.source="https://github.com/RageOfFire/rof-pixel-docker"
+LABEL org.opencontainers.image.source="https://github.com/RageOfFire/pixel-runpod"
 LABEL org.opencontainers.image.description="ComfyUI RunPod Serverless worker - pixel art (Civitai models baked at build)"
