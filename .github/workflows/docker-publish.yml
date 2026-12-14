@@ -69,10 +69,33 @@ jobs:
           # push tự động chỉ build bản KHÔNG có model -> tag "base", không đè tag có model
           echo "image=${{ env.REGISTRY }}/${OWNER}/pixel-runpod" >> "$GITHUB_OUTPUT"
           echo "tag=${{ inputs.image_tag || 'base' }}" >> "$GITHUB_OUTPUT"
-      - uses: docker/build-push-action@v6
+      # GHCR đôi khi lỗi 400 khi đẩy layer lớn; layer đã đẩy xong được giữ lại nên thử lại sẽ nhanh hơn
+      - name: Build & push (lần 1)
+        id: build1
+        continue-on-error: true
+        uses: docker/build-push-action@v6
         with:
           context: serverless
           platforms: linux/amd64
+          provenance: false
+          push: true
+          tags: ${{ steps.t.outputs.image }}:${{ steps.t.outputs.tag }}
+          build-args: |
+            BASE_TAG=${{ inputs.base_tag || '5.1.0-base' }}
+            CHECKPOINT_IDS=${{ inputs.checkpoint_ids }}
+            LORA_IDS=${{ inputs.lora_ids }}
+          secret-files: |
+            civitai_token=${{ runner.temp }}/civitai_token
+          cache-from: type=gha,scope=pixel-runpod
+          cache-to: type=gha,scope=pixel-runpod,mode=max,ignore-error=true
+      - name: Build & push (lần 2, chỉ chạy khi lần 1 lỗi)
+        id: build2
+        if: steps.build1.outcome == 'failure'
+        uses: docker/build-push-action@v6
+        with:
+          context: serverless
+          platforms: linux/amd64
+          provenance: false
           push: true
           tags: ${{ steps.t.outputs.image }}:${{ steps.t.outputs.tag }}
           build-args: |
