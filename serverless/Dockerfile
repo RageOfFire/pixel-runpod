@@ -31,6 +31,11 @@ RUN --mount=type=secret,id=civitai_token \
     for id in ${LORA_IDS};       do /tmp/civitai_get.sh "$id" /comfyui/models/loras;       done && \
     rm -f /tmp/civitai_get.sh
 
+# Lớp bọc handler: web chỉ gửi prompt, endpoint tự dựng workflow (checkpoint, LoRA, hạ pixel).
+# Handler gốc của worker-comfyui được giữ nguyên tại /handler_orig.py; start.sh vẫn gọi /handler.py.
+RUN test -f /handler.py && mv /handler.py /handler_orig.py
+COPY rof_handler.py /handler.py
+
 # Entry point: tải model theo biến môi trường MODELS (xem rof-entry.sh) rồi chạy worker gốc
 COPY rof-entry.sh /rof-entry.sh
 RUN chmod +x /rof-entry.sh

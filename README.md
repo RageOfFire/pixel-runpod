@@ -101,6 +101,38 @@ Sau khi build, workflow kiểm tra image có `/start.sh` của worker gốc và 
 - Tên file model trong ComfyUI là tên Civitai/HF đặt; xem log worker (dòng `[rof] xong: loras/ten_file.safetensors`) để biết tên chính xác khi viết workflow.
 - **Không gắn volume** thì model nằm trong worker và bị tải lại **mỗi lần** worker khởi động. Rất chậm và tốn tiền, nên luôn gắn volume.
 
+### Chế độ prompt: web chỉ gửi prompt, endpoint tự dùng model và LoRA
+
+Image thay `/handler.py` của worker gốc bằng `rof_handler.py` (bản gốc giữ ở `/handler_orig.py`). Nhờ vậy endpoint nhận input rất gọn và tự dựng workflow từ file model có sẵn:
+
+```json
+{"input": {"prompt": "a knight, side view", "negative_prompt": "blurry", "seed": 123, "size": "pixel64"}}
+```
+
+Chỉ `prompt` là bắt buộc. `seed`, `negative_prompt`, `size` (`pixel64` hoặc `default`) và `image` (base64, img2img) đều tuỳ chọn. Có `workflow` trong input thì worker gốc xử lý nguyên như cũ.
+
+**Model nào được dùng (tự động):**
+- **Checkpoint:** file đầu tiên trong `models/checkpoints`, hoặc file có tên khớp `CHECKPOINT_NAME`.
+- **LoRA:** **mọi** file trong `models/loras` (độ mạnh `LORA_STRENGTH`, mặc định 1.0). Muốn chọn riêng hoặc đặt độ mạnh từng LoRA, dùng `LORA_STACK`, ví dụ `pixel-art:0.8, other:0.5` (khớp theo tên file, không cần gõ đủ).
+- Tên file lấy từ chính file đã tải, nên bạn **không cần chép tên file sang nơi khác**.
+
+**Biến môi trường tuỳ chọn trên endpoint:**
+
+| Biến | Mặc định | Ý nghĩa |
+| --- | --- | --- |
+| `CHECKPOINT_NAME` | file đầu tiên | Chọn checkpoint khi có nhiều file |
+| `LORA_STACK` | mọi LoRA có sẵn | `ten[:do_manh], ...` |
+| `LORA_STRENGTH` | `1.0` | Độ mạnh mặc định của LoRA |
+| `PROMPT_PREFIX` | *(trống)* | Ghép vào đầu prompt, ví dụ `pixel art, game sprite,` hoặc từ kích hoạt LoRA |
+| `NEGATIVE_PREFIX` | *(trống)* | Ghép vào đầu negative prompt |
+| `DEFAULT_SIZE` | `default` | `pixel64` = hạ về 64×64 khi request không nói gì |
+| `PIXEL_SIZE` | `64` | Cạnh ảnh đầu ra khi hạ pixel |
+| `PIXEL_SOURCE_SIZE` | `1024` | Kích thước ảnh nguồn khi hạ pixel (bội số của 64, 512–1536) |
+| `PIXEL_SCALE_METHOD` | `nearest-exact` | `nearest-exact`, `bilinear`, `area`, `bicubic`, `lanczos` |
+| `STEPS`, `CFG`, `SAMPLER`, `SCHEDULER`, `IMG2IMG_DENOISE` | `25`, `7`, `euler`, `normal`, `0.65` | Tham số sampler |
+
+Ảnh đầu ra được hạ pixel **ngay trong workflow**, nên ảnh trả về chỉ vài KB. Lỗi về model (không có checkpoint, `LORA_STACK` ghi tên không tồn tại) được trả về rõ ràng kèm danh sách file đang có.
+
 ### 3b. (Tuỳ chọn) Bake model vào image
 Nếu bạn vẫn muốn model nằm sẵn trong image (không cần volume), thêm secret `CIVITAI_TOKEN` trên GitHub và nhập `checkpoint_ids`/`lora_ids` khi chạy workflow. Image sẽ nặng thêm vài GB và build lâu hơn.
 
