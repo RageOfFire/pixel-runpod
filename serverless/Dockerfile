@@ -16,6 +16,13 @@ RUN git clone --depth 1 https://github.com/dimtoneff/ComfyUI-PixelArt-Detector.g
          if [ -f "$d/requirements.txt" ]; then pip install --no-cache-dir -r "$d/requirements.txt" || true; fi; \
        done
 
+# Tải sẵn trọng số bộ nhận diện OpenPose (~vài trăm MB) để worker không phải tải lại mỗi lần khởi động.
+# Best-effort: nếu lỗi thì build vẫn tiếp tục và trọng số sẽ được tải ở lần dùng đầu tiên.
+RUN cd /comfyui/custom_nodes/comfyui_controlnet_aux \
+    && PYTHONPATH=/comfyui/custom_nodes/comfyui_controlnet_aux/src \
+       python3 -c "from custom_controlnet_aux.open_pose import OpenposeDetector; OpenposeDetector.from_pretrained(); print('openpose annotator prefetched')" \
+    || echo "WARN: không tải sẵn được trọng số OpenPose; sẽ tải khi dùng lần đầu"
+
 # ControlNet OpenPose XL (HuggingFace, không cần token)
 RUN mkdir -p /comfyui/models/controlnet && \
     curl -fL --retry 3 -o /comfyui/models/controlnet/OpenPoseXL2.safetensors \

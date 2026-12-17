@@ -113,7 +113,7 @@ jobs:
           docker inspect --format 'Entrypoint={{json .Config.Entrypoint}} Cmd={{json .Config.Cmd}}' "$IMG" | tee /tmp/cfg.txt
           docker run --rm --entrypoint /bin/sh "$IMG" -c 'test -x /start.sh && test -x /rof-entry.sh && command -v curl >/dev/null && echo "OK: /start.sh, /rof-entry.sh, curl đều có"'
           # nạp wrapper và handler gốc (/handler_orig.py) trong đúng image này để chắc chắn import được
-          docker run --rm --entrypoint python3 "$IMG" -c "import importlib.util as u; s=u.spec_from_file_location('rof','/handler.py'); m=u.module_from_spec(s); s.loader.exec_module(m); m._load_orig(); print('OK: rof_handler + handler_orig import duoc')"
+          docker run --rm --entrypoint python3 "$IMG" -c "import importlib.util as u; s=u.spec_from_file_location('rof','/handler.py'); m=u.module_from_spec(s); s.loader.exec_module(m); m._load_orig(); import PIL.Image; assert m._pixel_dims('3:4', 64) == (48, 64); print('OK: rof_handler + handler_orig + Pillow dung duoc')"
           echo "## Kiểm tra image" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"; cat /tmp/cfg.txt >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"
       - name: Summary

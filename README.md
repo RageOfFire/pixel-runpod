@@ -106,14 +106,28 @@ Sau khi build, workflow kiểm tra image có `/start.sh` của worker gốc và 
 Image thay `/handler.py` của worker gốc bằng `rof_handler.py` (bản gốc giữ ở `/handler_orig.py`). Nhờ vậy endpoint nhận input rất gọn và tự dựng workflow từ file model có sẵn:
 
 ```json
-{"input": {"prompt": "a knight, side view", "negative_prompt": "blurry", "seed": 123, "size": "pixel64"}}
+{"input": {"prompt": "a knight, side view", "negative_prompt": "blurry", "seed": 123, "size": "pixel64", "ratio": "3:4"}}
 ```
 
-Chỉ `prompt` là bắt buộc. `seed`, `negative_prompt`, `size` (`pixel64` hoặc `default`) và `image` (base64, img2img) đều tuỳ chọn. Có `workflow` trong input thì worker gốc xử lý nguyên như cũ.
+Chỉ `prompt` là bắt buộc. Có `workflow` trong input thì worker gốc xử lý nguyên như cũ.
+
+**4 chế độ (`mode`):**
+
+| `mode` | Ảnh mẫu cần gửi | Việc làm |
+| --- | --- | --- |
+| `generate` (mặc định) | không | Tạo ảnh theo `ratio` |
+| `detail` | `image` | img2img từ ảnh mẫu (mức thay đổi thấp) để thêm hoặc đổi chi tiết |
+| `pose` | `image`, tuỳ chọn `pose_image` | img2img từ ảnh nhân vật, có `pose_image` thì dùng ControlNet OpenPose để đổi tư thế |
+| `duo` | `image` và `image2`, tuỳ chọn `pose_image` | Ghép hai nhân vật cạnh nhau thành một ảnh nền, rồi img2img (kèm OpenPose nếu có `pose_image`) |
+
+Các trường khác: `ratio` (`1:1`, `3:4`, `4:3`, `2:3`, `3:2`, `9:16`, `16:9`; bỏ trống = theo ảnh mẫu, `duo` = `3:2`, `generate` = `1:1`), `strength` (0–1, mức thay đổi so với ảnh mẫu, thấp = giữ nhiều), `pose_is_skeleton` (`true` nếu `pose_image` đã là ảnh khung xương OpenPose nền đen), `size` (`pixel64` hoặc `default`). Không có `mode` nhưng có `image` thì coi như `detail` (như phiên bản trước).
+
+**Giới hạn cần biết:** SDXL không "hiểu" ảnh mẫu như các model chỉnh ảnh. Nhân vật được giữ lại nhờ `strength` thấp (ảnh mẫu còn nhiều) và nhờ LoRA nhân vật; `strength` cao cho phép đổi pose nhiều nhưng nhân vật dễ lệch. Hãy chỉnh `strength` cho tới khi cân bằng. Ảnh mẫu có nền trong suốt sẽ được đặt lên nền trắng; sprite nhỏ (≤256 px) được phóng bằng nearest-neighbor để giữ pixel. Chế độ `duo` chất lượng kém ổn định nhất, nên thử nhiều seed.
 
 **Model nào được dùng (tự động):**
 - **Checkpoint:** file đầu tiên trong `models/checkpoints`, hoặc file có tên khớp `CHECKPOINT_NAME`.
 - **LoRA:** **mọi** file trong `models/loras` (độ mạnh `LORA_STRENGTH`, mặc định 1.0). Muốn chọn riêng hoặc đặt độ mạnh từng LoRA, dùng `LORA_STACK`, ví dụ `pixel-art:0.8, other:0.5` (khớp theo tên file, không cần gõ đủ).
+- **ControlNet:** file có chữ `openpose` trong `models/controlnet` (image đã tải sẵn OpenPose XL), hoặc `CONTROLNET_NAME`.
 - Tên file lấy từ chính file đã tải, nên bạn **không cần chép tên file sang nơi khác**.
 
 **Biến môi trường tuỳ chọn trên endpoint:**
@@ -123,15 +137,19 @@ Chỉ `prompt` là bắt buộc. `seed`, `negative_prompt`, `size` (`pixel64` ho
 | `CHECKPOINT_NAME` | file đầu tiên | Chọn checkpoint khi có nhiều file |
 | `LORA_STACK` | mọi LoRA có sẵn | `ten[:do_manh], ...` |
 | `LORA_STRENGTH` | `1.0` | Độ mạnh mặc định của LoRA |
+| `CONTROLNET_NAME` | file có `openpose` | Chọn ControlNet |
+| `CONTROL_STRENGTH` | `0.9` | Độ mạnh ControlNet |
+| `POSE_STRENGTH`, `DETAIL_STRENGTH`, `DUO_STRENGTH` | `0.75`, `0.45`, `0.8` | Mức thay đổi mặc định của từng chế độ |
+| `IMG2IMG_DENOISE` | `0.65` | Mức thay đổi khi có `image` mà không có `mode` |
 | `PROMPT_PREFIX` | *(trống)* | Ghép vào đầu prompt, ví dụ `pixel art, game sprite,` hoặc từ kích hoạt LoRA |
 | `NEGATIVE_PREFIX` | *(trống)* | Ghép vào đầu negative prompt |
-| `DEFAULT_SIZE` | `default` | `pixel64` = hạ về 64×64 khi request không nói gì |
-| `PIXEL_SIZE` | `64` | Cạnh ảnh đầu ra khi hạ pixel |
-| `PIXEL_SOURCE_SIZE` | `1024` | Kích thước ảnh nguồn khi hạ pixel (bội số của 64, 512–1536) |
+| `DEFAULT_SIZE` | `default` | `pixel64` = hạ pixel khi request không nói gì |
+| `PIXEL_SIZE` | `64` | Cạnh **dài** của ảnh pixel đầu ra (cạnh ngắn theo tỷ lệ, ví dụ 3:4 → 48×64) |
+| `PIXEL_SOURCE_SIZE` | `1024` | Kích thước ảnh nguồn khi hạ pixel (512–1536; 1024 = bảng chuẩn SDXL ~1 MP) |
 | `PIXEL_SCALE_METHOD` | `nearest-exact` | `nearest-exact`, `bilinear`, `area`, `bicubic`, `lanczos` |
-| `STEPS`, `CFG`, `SAMPLER`, `SCHEDULER`, `IMG2IMG_DENOISE` | `25`, `7`, `euler`, `normal`, `0.65` | Tham số sampler |
+| `STEPS`, `CFG`, `SAMPLER`, `SCHEDULER` | `25`, `7`, `euler`, `normal` | Tham số sampler |
 
-Ảnh đầu ra được hạ pixel **ngay trong workflow**, nên ảnh trả về chỉ vài KB. Lỗi về model (không có checkpoint, `LORA_STACK` ghi tên không tồn tại) được trả về rõ ràng kèm danh sách file đang có.
+Ảnh đầu ra được hạ pixel **ngay trong workflow** (có `crop: center` để không bị méo), nên ảnh trả về chỉ vài KB. Lỗi về model hoặc ảnh (thiếu checkpoint, `LORA_STACK` sai tên, thiếu ảnh mẫu, ảnh hỏng) được trả về rõ ràng kèm gợi ý.
 
 ### 3b. (Tuỳ chọn) Bake model vào image
 Nếu bạn vẫn muốn model nằm sẵn trong image (không cần volume), thêm secret `CIVITAI_TOKEN` trên GitHub và nhập `checkpoint_ids`/`lora_ids` khi chạy workflow. Image sẽ nặng thêm vài GB và build lâu hơn.

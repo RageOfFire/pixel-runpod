@@ -1,26 +1,49 @@
 """
 rof_handler.py - thay thế /handler.py của worker-comfyui (file gốc được đổi tên thành /handler_orig.py).
 
-Mục đích: web chỉ cần gửi prompt, endpoint tự dựng workflow ComfyUI từ model có sẵn trong worker.
+Mục đích: web chỉ cần gửi prompt (và ảnh mẫu nếu cần), endpoint tự dựng workflow ComfyUI từ model có sẵn.
 
-Input được nhận:
-  {"prompt": "...", "negative_prompt": "...", "seed": 123, "size": "pixel64"|"default",
-   "image": "<base64, không có tiền tố data:>"}      # image = img2img (tuỳ chọn)
-  {"workflow": {...}, "images": [...]}                # có workflow -> chuyển thẳng cho worker gốc
+Input được nhận (tất cả ngoài prompt đều tuỳ chọn):
+  {"mode": "generate" | "pose" | "detail" | "duo",
+   "prompt": "...", "negative_prompt": "...", "seed": 123,
+   "ratio": "1:1"|"3:4"|"4:3"|"2:3"|"3:2"|"9:16"|"16:9",     # bỏ trống = theo ảnh mẫu (duo: 3:2, generate: 1:1)
+   "size": "pixel64"|"default",
+   "image": "<base64>",       # nhân vật / ảnh gốc (pose, detail, duo)
+   "image2": "<base64>",      # nhân vật thứ hai (duo)
+   "pose_image": "<base64>",  # ảnh pose tuỳ chọn (pose, duo)
+   "pose_is_skeleton": false, # true = pose_image đã là khung xương OpenPose (không cần nhận diện)
+   "strength": 0.0-1.0}       # mức thay đổi so với ảnh mẫu (denoise)
+  {"workflow": {...}, "images": [...]}                          # có workflow -> chuyển thẳng cho worker gốc
+Không có "mode" nhưng có "image" -> coi như "detail" (img2img) như phiên bản trước.
+
+Các chế độ:
+  generate  text2img theo tỷ lệ.
+  detail    img2img từ ảnh mẫu (mức thay đổi thấp) để thêm/đổi chi tiết.
+  pose      img2img từ ảnh nhân vật + ControlNet OpenPose (nếu có pose_image) để đổi tư thế.
+  duo       ghép 2 nhân vật cạnh nhau thành một ảnh nền rồi img2img (+ OpenPose nếu có pose_image).
+SDXL không "hiểu" ảnh mẫu như model chỉnh ảnh: giữ nhân vật dựa vào mức thay đổi (strength thấp = giữ nhiều,
+đổi ít) và LoRA nhân vật. Hãy tăng/giảm strength cho tới khi cân bằng.
 
 Cấu hình bằng biến môi trường của endpoint (đều tuỳ chọn):
   CHECKPOINT_NAME   tên file checkpoint (mặc định: file đầu tiên trong models/checkpoints)
   LORA_STACK        "ten_file[:do_manh], ..." (mặc định: dùng TẤT CẢ LoRA có trong models/loras)
   LORA_STRENGTH     độ mạnh mặc định của LoRA (1.0)
+  CONTROLNET_NAME   tên file ControlNet OpenPose (mặc định: file có chữ "openpose" trong models/controlnet)
+  CONTROL_STRENGTH  độ mạnh ControlNet (0.9)
   PROMPT_PREFIX     chuỗi ghép vào đầu prompt (vd: "pixel art, game sprite, ") - nơi đặt từ kích hoạt LoRA
   NEGATIVE_PREFIX   chuỗi ghép vào đầu negative prompt
-  DEFAULT_SIZE      "pixel64" hoặc "default" (mặc định "default" = ảnh gốc 1024x1024)
-  PIXEL_SIZE        cạnh ảnh đầu ra khi pixel (64)
-  PIXEL_SOURCE_SIZE kích thước ảnh nguồn khi pixel (1024; bội số của 64, 512-1536)
+  DEFAULT_SIZE      "pixel64" hoặc "default" (mặc định "default")
+  PIXEL_SIZE        cạnh DÀI của ảnh đầu ra khi pixel (64)
+  PIXEL_SOURCE_SIZE kích thước ảnh nguồn khi pixel (1024; 512-1536)
   PIXEL_SCALE_METHOD nearest-exact | bilinear | area | bicubic | lanczos
-  STEPS, CFG, SAMPLER, SCHEDULER, IMG2IMG_DENOISE
+  POSE_STRENGTH, DETAIL_STRENGTH, DUO_STRENGTH   mức thay đổi mặc định (0.75, 0.45, 0.8)
+  IMG2IMG_DENOISE   mức thay đổi mặc định khi có "image" mà không có "mode" (0.65)
+  STEPS, CFG, SAMPLER, SCHEDULER
 """
+import base64
 import importlib.util
+import io
+import math
 import os
 import random
 import re
@@ -29,8 +52,17 @@ import sys
 ORIG_PATH = os.environ.get("ROF_ORIG_HANDLER", "/handler_orig.py")
 MODEL_ROOTS = [p for p in os.environ.get("ROF_MODEL_ROOTS", "/runpod-volume/models:/comfyui/models").split(":") if p]
 MODEL_EXTS = (".safetensors", ".ckpt", ".pt", ".pth")
-REF_NAME = "input.png"
+REF_NAME = "ref.png"
+POSE_NAME = "pose.png"
 SCALE_METHODS = ("nearest-exact", "bilinear", "area", "bicubic", "lanczos")
+MODES = ("generate", "pose", "detail", "duo")
+MAX_IMAGE_PIXELS = 40_000_000
+
+# Độ phân giải SDXL chuẩn (diện tích ~1 MP) cho từng tỷ lệ. Phải khớp web (src/lib/imageModes.ts).
+RATIO_DIMS = {
+    "1:1": (1024, 1024), "3:4": (896, 1152), "4:3": (1152, 896),
+    "2:3": (832, 1216), "3:2": (1216, 832), "9:16": (768, 1344), "16:9": (1344, 768),
+}
 
 _orig = None
 
@@ -138,6 +170,147 @@ def _is_pixel(size):
     return str(size).strip().lower() in ("pixel64", "pixel", "64", "64x64")
 
 
+# ── Tỷ lệ & kích thước ──────────────────────────────────────────────────────────
+
+def _round_to(x, step, lo):
+    return max(lo, int(round(x / step)) * step)
+
+
+def _nearest_ratio(w, h):
+    """Tỷ lệ chuẩn gần nhất với ảnh w×h."""
+    target = math.log(w / h)
+
+    def nominal(r):  # so theo tỷ lệ danh nghĩa (3:4 = 0.75), không theo kích thước bảng chuẩn
+        a, b = (int(x) for x in r.split(":"))
+        return math.log(a / b)
+
+    return min(RATIO_DIMS, key=lambda r: abs(nominal(r) - target))
+
+
+def _resolve_ratio(ratio, mode, ref_size):
+    if ratio in RATIO_DIMS:
+        return ratio
+    if mode == "duo":
+        return "3:2"
+    if ref_size:
+        return _nearest_ratio(*ref_size)
+    return "1:1"
+
+
+def _canvas_dims(ratio, pixel):
+    """Kích thước ảnh sinh ra. Khi pixel: co theo PIXEL_SOURCE_SIZE (1024 = nguyên bảng chuẩn)."""
+    w, h = RATIO_DIMS[ratio]
+    if pixel:
+        k = _env_num("PIXEL_SOURCE_SIZE", 1024, 512, 1536, int) / 1024
+        w, h = _round_to(w * k, 8, 256), _round_to(h * k, 8, 256)
+    return w, h
+
+
+def _pixel_dims(ratio, long_side):
+    """Kích thước ảnh pixel cuối: cạnh dài = long_side, cạnh ngắn theo tỷ lệ danh nghĩa (làm tròn chẵn)."""
+    a, b = (int(x) for x in ratio.split(":"))
+    if a >= b:
+        return long_side, _round_to(long_side * b / a, 2, 2)
+    return _round_to(long_side * a / b, 2, 2), long_side
+
+
+# ── Xử lý ảnh mẫu (Pillow) ──────────────────────────────────────────────────────
+
+def _decode_image(b64, what):
+    from PIL import Image
+    Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+    if isinstance(b64, str) and b64.startswith("data:"):
+        b64 = b64.split(",", 1)[-1]
+    try:
+        img = Image.open(io.BytesIO(base64.b64decode(b64)))
+        img.load()
+    except Exception as e:  # noqa: BLE001 - mọi lỗi giải mã đều báo cùng một cách
+        raise ValueError(f"Không đọc được ảnh '{what}': {e}")
+    return img
+
+
+def _flatten(img, bg):
+    """Ảnh có nền trong suốt -> đặt lên màu nền bg (SDXL không có kênh alpha)."""
+    from PIL import Image
+    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+        rgba = img.convert("RGBA")
+        base = Image.new("RGBA", rgba.size, bg + (255,))
+        base.alpha_composite(rgba)
+        return base.convert("RGB")
+    return img.convert("RGB")
+
+
+def _fit(img, w, h, bg):
+    """Đặt ảnh vừa khít trong khung w×h (không méo, đệm màu bg). Sprite nhỏ phóng bằng nearest, số nguyên lần."""
+    from PIL import Image
+    img = _flatten(img, bg)
+    iw, ih = img.size
+    small = max(iw, ih) <= 256
+    k = min(w / iw, h / ih)
+    if small and k >= 1:
+        k = int(k)  # phóng số nguyên lần để pixel không bị lệch
+    nw, nh = max(1, round(iw * k)), max(1, round(ih * k))
+    img = img.resize((nw, nh), Image.NEAREST if small else Image.LANCZOS)
+    canvas = Image.new("RGB", (w, h), bg)
+    canvas.paste(img, ((w - nw) // 2, (h - nh) // 2))
+    return canvas
+
+
+def _compose_duo(a, b, w, h):
+    """Hai nhân vật cạnh nhau (khung ngang/vuông: trái-phải; khung dọc: trên-dưới)."""
+    from PIL import Image
+    bg = (255, 255, 255)
+    canvas = Image.new("RGB", (w, h), bg)
+    if w >= h:
+        cells = [(0, 0, w // 2, h), (w // 2, 0, w - w // 2, h)]
+    else:
+        cells = [(0, 0, w, h // 2), (0, h // 2, w, h - h // 2)]
+    for img, (x, y, cw, ch) in zip((a, b), cells):
+        canvas.paste(_fit(img, cw, ch, bg), (x, y))
+    return canvas
+
+
+def _png_b64(img):
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _pick_controlnet():
+    files = _list_models("controlnet")
+    want = os.environ.get("CONTROLNET_NAME", "").strip()
+    if want:
+        m = _match(want, files)
+        if not m:
+            raise ValueError(f"CONTROLNET_NAME='{want}' không có trong models/controlnet. Có: {files}")
+        return m
+    for f in files:
+        if "openpose" in f.lower():
+            return f
+    raise ValueError(f"Không tìm thấy ControlNet OpenPose trong models/controlnet. Có: {files}")
+
+
+def _strength(inp, mode, legacy):
+    default = {
+        "pose": _env_num("POSE_STRENGTH", 0.75, 0.05, 1.0),
+        "detail": _env_num("DETAIL_STRENGTH", 0.45, 0.05, 1.0),
+        "duo": _env_num("DUO_STRENGTH", 0.8, 0.05, 1.0),
+    }.get(mode, 1.0)
+    if legacy:
+        default = _env_num("IMG2IMG_DENOISE", 0.65, 0.05, 1.0)
+    try:
+        v = float(inp["strength"])
+    except (KeyError, TypeError, ValueError):
+        return default
+    return min(1.0, max(0.05, v))
+
+
+def _truthy(v):
+    return v is True or str(v).strip().lower() in ("1", "true", "yes", "on")
+
+
+# ── Dựng workflow ───────────────────────────────────────────────────────────────
+
 def build_workflow(inp):
     prompt = str(inp.get("prompt") or "").strip()
     if not prompt:
@@ -149,10 +322,28 @@ def build_workflow(inp):
         seed = random.randint(0, 4294967295)
 
     pixel = _is_pixel(inp.get("size") or os.environ.get("DEFAULT_SIZE", "default"))
-    image_b64 = inp.get("image")
-    if isinstance(image_b64, str) and image_b64.startswith("data:"):
-        image_b64 = image_b64.split(",", 1)[-1]
-    has_ref = bool(image_b64)
+
+    # ── chế độ ──
+    mode = str(inp.get("mode") or "").strip().lower()
+    legacy = False
+    if mode not in MODES:
+        legacy = bool(inp.get("image"))  # tương thích: có image mà không có mode = img2img
+        mode = "detail" if legacy else "generate"
+
+    img_a = img_b = img_pose = None
+    if mode in ("pose", "detail", "duo"):
+        if not inp.get("image"):
+            raise ValueError(f"Chế độ '{mode}' cần ảnh mẫu ('image')")
+        img_a = _decode_image(inp["image"], "image")
+    if mode == "duo":
+        if not inp.get("image2"):
+            raise ValueError("Chế độ 'duo' cần ảnh nhân vật thứ hai ('image2')")
+        img_b = _decode_image(inp["image2"], "image2")
+    if mode in ("pose", "duo") and inp.get("pose_image"):
+        img_pose = _decode_image(inp["pose_image"], "pose_image")
+
+    ratio = _resolve_ratio(inp.get("ratio"), mode, img_a.size if img_a else None)
+    W, H = _canvas_dims(ratio, pixel)
 
     wf = {"4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": _pick_checkpoint()}}}
 
@@ -169,37 +360,62 @@ def build_workflow(inp):
     neg = _join(os.environ.get("NEGATIVE_PREFIX"), str(inp.get("negative_prompt") or ""))
     wf["6"] = {"class_type": "CLIPTextEncode", "inputs": {"text": pos, "clip": clip_ref}}
     wf["7"] = {"class_type": "CLIPTextEncode", "inputs": {"text": neg, "clip": clip_ref}}
+
+    # ── ảnh mẫu: khớp đúng W×H của ảnh sinh ra ──
+    images = []
+    has_ref = mode != "generate"
+    if has_ref:
+        ref = _compose_duo(img_a, img_b, W, H) if mode == "duo" else _fit(img_a, W, H, (255, 255, 255))
+        images.append({"name": REF_NAME, "image": _png_b64(ref)})
+        wf["10"] = {"class_type": "LoadImage", "inputs": {"image": REF_NAME}}
+        wf["11"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["10", 0], "vae": ["4", 2]}}
+        latent = ["11", 0]
+    else:
+        wf["5"] = {"class_type": "EmptyLatentImage", "inputs": {"width": W, "height": H, "batch_size": 1}}
+        latent = ["5", 0]
+
+    # ── ControlNet OpenPose (đổi tư thế) ──
+    positive, negative = ["6", 0], ["7", 0]
+    if img_pose is not None:
+        skeleton = _truthy(inp.get("pose_is_skeleton"))
+        # khung xương: nền đen; ảnh thường: nền trắng rồi để bộ tiền xử lý nhận diện người
+        pose_img = _fit(img_pose, W, H, (0, 0, 0) if skeleton else (255, 255, 255))
+        images.append({"name": POSE_NAME, "image": _png_b64(pose_img)})
+        wf["30"] = {"class_type": "LoadImage", "inputs": {"image": POSE_NAME}}
+        pose_map = ["30", 0]
+        if not skeleton:
+            wf["31"] = {"class_type": "OpenposePreprocessor", "inputs": {
+                "image": ["30", 0], "detect_hand": "enable", "detect_body": "enable",
+                "detect_face": "enable", "resolution": min(1024, max(W, H)),
+                "scale_stick_for_xinsr_cn": "disable"}}
+            pose_map = ["31", 0]
+        wf["32"] = {"class_type": "ControlNetLoader", "inputs": {"control_net_name": _pick_controlnet()}}
+        wf["33"] = {"class_type": "ControlNetApplyAdvanced", "inputs": {
+            "positive": positive, "negative": negative, "control_net": ["32", 0], "image": pose_map,
+            "strength": _env_num("CONTROL_STRENGTH", 0.9, 0.0, 2.0), "start_percent": 0.0, "end_percent": 1.0}}
+        positive, negative = ["33", 0], ["33", 1]
+
     wf["3"] = {"class_type": "KSampler", "inputs": {
         "seed": seed,
         "steps": _env_num("STEPS", 25, 1, 150, int),
         "cfg": _env_num("CFG", 7.0, 1.0, 30.0),
         "sampler_name": os.environ.get("SAMPLER", "euler"),
         "scheduler": os.environ.get("SCHEDULER", "normal"),
-        "denoise": _env_num("IMG2IMG_DENOISE", 0.65, 0.05, 1.0) if has_ref else 1,
-        "model": model_ref, "positive": ["6", 0], "negative": ["7", 0],
-        "latent_image": ["11", 0] if has_ref else ["5", 0]}}
+        "denoise": _strength(inp, mode, legacy) if has_ref else 1,
+        "model": model_ref, "positive": positive, "negative": negative,
+        "latent_image": latent}}
     wf["8"] = {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["4", 2]}}
-
-    images = None
-    if has_ref:
-        wf["10"] = {"class_type": "LoadImage", "inputs": {"image": REF_NAME}}
-        wf["11"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["10", 0], "vae": ["4", 2]}}
-        images = [{"name": REF_NAME, "image": image_b64}]
-    else:
-        side = int(_env_num("PIXEL_SOURCE_SIZE", 1024, 512, 1536, int)) if pixel else 1024
-        side -= side % 64
-        wf["5"] = {"class_type": "EmptyLatentImage", "inputs": {"width": side, "height": side, "batch_size": 1}}
 
     save_from = ["8", 0]
     if pixel:  # hạ về pixel ngay trong workflow -> ảnh trả về rất nhỏ
         method = os.environ.get("PIXEL_SCALE_METHOD", "nearest-exact")
-        px = int(_env_num("PIXEL_SIZE", 64, 16, 256, int))
+        pw, ph = _pixel_dims(ratio, int(_env_num("PIXEL_SIZE", 64, 16, 256, int)))
         wf["12"] = {"class_type": "ImageScale", "inputs": {
             "image": ["8", 0], "upscale_method": method if method in SCALE_METHODS else "nearest-exact",
-            "width": px, "height": px, "crop": "disabled"}}
+            "width": pw, "height": ph, "crop": "center"}}  # crop=center: không bị méo khi tỷ lệ lệch nhẹ
         save_from = ["12", 0]
     wf["9"] = {"class_type": "SaveImage", "inputs": {"filename_prefix": "rof_px" if pixel else "rof", "images": save_from}}
-    return wf, images, seed
+    return wf, (images or None), seed
 
 
 def handler(job):
@@ -209,6 +425,8 @@ def handler(job):
             wf, images, seed = build_workflow(inp)
         except ValueError as e:
             return {"error": str(e)}
+        except Exception as e:  # noqa: BLE001 - lỗi bất ngờ khi xử lý ảnh vẫn trả về dạng lỗi của worker
+            return {"error": f"Lỗi khi dựng workflow ({type(e).__name__}): {e}"}
         new_input = {"workflow": wf}
         if images:
             new_input["images"] = images
