@@ -16,6 +16,12 @@ Input được nhận (tất cả ngoài prompt đều tuỳ chọn):
   {"workflow": {...}, "images": [...]}                          # có workflow -> chuyển thẳng cho worker gốc
 Không có "mode" nhưng có "image" -> coi như "detail" (img2img) như phiên bản trước.
 
+Chế độ "sheet" (animation): cả bộ frame trong MỘT ảnh sprite sheet:
+  {"mode": "sheet", "prompt": "...", "image": "<nhân vật>", "pose_sheet": "<lưới pose, mỗi ô một frame>",
+   "cols": 4, "rows": 2, "frames": 8, "pose_is_skeleton": true, "strength": 0.8, "size": "pixel64"}
+  Endpoint lát nhân vật vào từng ô, img2img + ControlNet OpenPose theo lưới pose (ô trái->phải, trên->dưới).
+  pixel64: ảnh trả về có kích thước (cols x 64) x (rows x 64), mỗi ô 64x64. Tối đa 16 ô, mỗi chiều <= 8.
+
 Các chế độ:
   generate  text2img theo tỷ lệ.
   detail    img2img từ ảnh mẫu (mức thay đổi thấp) để thêm/đổi chi tiết.
@@ -36,7 +42,8 @@ Cấu hình bằng biến môi trường của endpoint (đều tuỳ chọn):
   PIXEL_SIZE        cạnh DÀI của ảnh đầu ra khi pixel (64)
   PIXEL_SOURCE_SIZE kích thước ảnh nguồn khi pixel (1024; 512-1536)
   PIXEL_SCALE_METHOD nearest-exact | bilinear | area | bicubic | lanczos
-  POSE_STRENGTH, DETAIL_STRENGTH, DUO_STRENGTH   mức thay đổi mặc định (0.75, 0.45, 0.8)
+  POSE_STRENGTH, DETAIL_STRENGTH, DUO_STRENGTH, SHEET_STRENGTH   mức thay đổi mặc định (0.75, 0.45, 0.8, 0.8)
+  SHEET_PREFIX / SHEET_NEGATIVE   câu mô tả thêm cho chế độ sheet (có mặc định)
   IMG2IMG_DENOISE   mức thay đổi mặc định khi có "image" mà không có "mode" (0.65)
   STEPS, CFG, SAMPLER, SCHEDULER
 """
@@ -55,7 +62,14 @@ MODEL_EXTS = (".safetensors", ".ckpt", ".pt", ".pth")
 REF_NAME = "ref.png"
 POSE_NAME = "pose.png"
 SCALE_METHODS = ("nearest-exact", "bilinear", "area", "bicubic", "lanczos")
-MODES = ("generate", "pose", "detail", "duo")
+MODES = ("generate", "pose", "detail", "duo", "sheet")
+MAX_SHEET_CELLS = 16
+MAX_SHEET_SIDE = 8
+SHEET_MAX_CANVAS = 1536       # cạnh tối đa của ảnh sheet
+SHEET_AREA = 1_300_000        # diện tích mục tiêu của ảnh sheet (~1.3 MP)
+# Lưới gợi ý theo số frame (khớp autoGrid trong web: src/lib/imageModes.ts)
+AUTO_GRID = {1: (1, 1), 2: (2, 1), 3: (3, 1), 4: (2, 2), 5: (3, 2), 6: (3, 2), 7: (4, 2), 8: (4, 2),
+             9: (3, 3), 10: (5, 2), 11: (4, 3), 12: (4, 3), 13: (5, 3), 14: (5, 3), 15: (5, 3), 16: (4, 4)}
 MAX_IMAGE_PIXELS = 40_000_000
 
 # Độ phân giải SDXL chuẩn (diện tích ~1 MP) cho từng tỷ lệ. Phải khớp web (src/lib/imageModes.ts).
@@ -214,6 +228,57 @@ def _pixel_dims(ratio, long_side):
     return _round_to(long_side * a / b, 2, 2), long_side
 
 
+# ── Sprite sheet (animation) ────────────────────────────────────────────────────
+
+def _grid_cell(cols, rows):
+    """Cạnh ô (bội số của 64) sao cho cả ảnh sheet ~1.3 MP và mỗi chiều <= 1536. 0 = lưới quá dày."""
+    n = cols * rows
+    cell = min(512,
+               int(math.sqrt(SHEET_AREA / n)) // 64 * 64,
+               (SHEET_MAX_CANVAS // cols) // 64 * 64,
+               (SHEET_MAX_CANVAS // rows) // 64 * 64)
+    return cell if cell >= 128 else 0
+
+
+def _int_field(inp, name):
+    try:
+        return int(inp[name])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _sheet_grid(inp):
+    """Đọc cols/rows/frames, kiểm tra hợp lệ. Thiếu cols/rows thì suy ra từ số frame."""
+    cols, rows, frames = _int_field(inp, "cols"), _int_field(inp, "rows"), _int_field(inp, "frames")
+    if cols is None or rows is None:
+        if frames is None:
+            raise ValueError("Chế độ 'sheet' cần 'cols' và 'rows' (hoặc 'frames')")
+        if frames not in AUTO_GRID:
+            raise ValueError(f"'frames' phải từ 1 đến {MAX_SHEET_CELLS}")
+        cols, rows = AUTO_GRID[frames]
+    if not (1 <= cols <= MAX_SHEET_SIDE and 1 <= rows <= MAX_SHEET_SIDE) or cols * rows > MAX_SHEET_CELLS:
+        raise ValueError(f"Lưới {cols}x{rows} không hợp lệ (mỗi chiều 1-{MAX_SHEET_SIDE}, tối đa {MAX_SHEET_CELLS} ô)")
+    frames = cols * rows if frames is None else frames
+    if not (1 <= frames <= cols * rows):
+        raise ValueError(f"'frames'={frames} phải nằm trong 1..{cols * rows} (số ô của lưới)")
+    cell = _grid_cell(cols, rows)
+    if not cell:
+        raise ValueError(f"Lưới {cols}x{rows} quá dày, mỗi ô sẽ nhỏ hơn 128 px. Giảm số cột/hàng.")
+    return cols, rows, frames, cell
+
+
+def _tile_character(char, cols, rows, frames, cell):
+    """Lát cùng một nhân vật vào `frames` ô đầu tiên (trái->phải, trên->dưới); ô thừa để trắng."""
+    from PIL import Image
+    white = (255, 255, 255)
+    tile = _fit(char, cell, cell, white)
+    grid = Image.new("RGB", (cols * cell, rows * cell), white)
+    for i in range(frames):
+        r, c = divmod(i, cols)
+        grid.paste(tile, (c * cell, r * cell))
+    return grid
+
+
 # ── Xử lý ảnh mẫu (Pillow) ──────────────────────────────────────────────────────
 
 def _decode_image(b64, what):
@@ -256,6 +321,12 @@ def _fit(img, w, h, bg):
     return canvas
 
 
+def _stretch(img, w, h, bg):
+    """Kéo giãn đúng w×h (không đệm) — dùng cho lưới pose để các ô khớp ô của ảnh nhân vật."""
+    from PIL import Image
+    return _flatten(img, bg).resize((w, h), Image.LANCZOS)
+
+
 def _compose_duo(a, b, w, h):
     """Hai nhân vật cạnh nhau (khung ngang/vuông: trái-phải; khung dọc: trên-dưới)."""
     from PIL import Image
@@ -295,6 +366,7 @@ def _strength(inp, mode, legacy):
         "pose": _env_num("POSE_STRENGTH", 0.75, 0.05, 1.0),
         "detail": _env_num("DETAIL_STRENGTH", 0.45, 0.05, 1.0),
         "duo": _env_num("DUO_STRENGTH", 0.8, 0.05, 1.0),
+        "sheet": _env_num("SHEET_STRENGTH", 0.8, 0.05, 1.0),
     }.get(mode, 1.0)
     if legacy:
         default = _env_num("IMG2IMG_DENOISE", 0.65, 0.05, 1.0)
@@ -342,8 +414,23 @@ def build_workflow(inp):
     if mode in ("pose", "duo") and inp.get("pose_image"):
         img_pose = _decode_image(inp["pose_image"], "pose_image")
 
-    ratio = _resolve_ratio(inp.get("ratio"), mode, img_a.size if img_a else None)
-    W, H = _canvas_dims(ratio, pixel)
+    # ── sprite sheet: cả bộ frame trong một ảnh ──
+    sheet = None
+    if mode == "sheet":
+        if not inp.get("image"):
+            raise ValueError("Chế độ 'sheet' cần ảnh nhân vật ('image')")
+        if not inp.get("pose_sheet"):
+            raise ValueError("Chế độ 'sheet' cần lưới pose ('pose_sheet')")
+        sheet = _sheet_grid(inp)  # (cols, rows, frames, cell)
+        img_a = _decode_image(inp["image"], "image")
+        img_pose = _decode_image(inp["pose_sheet"], "pose_sheet")
+
+    if sheet:
+        ratio = None
+        W, H = sheet[0] * sheet[3], sheet[1] * sheet[3]
+    else:
+        ratio = _resolve_ratio(inp.get("ratio"), mode, img_a.size if img_a else None)
+        W, H = _canvas_dims(ratio, pixel)
 
     wf = {"4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": _pick_checkpoint()}}}
 
@@ -356,8 +443,13 @@ def build_workflow(inp):
             "strength_model": strength, "strength_clip": strength}}
         model_ref, clip_ref = [nid, 0], [nid, 1]
 
+    user_neg = str(inp.get("negative_prompt") or "")
+    if sheet:
+        prompt = _join(os.environ.get("SHEET_PREFIX", "character sprite sheet, the same character in every frame, "
+                                      "evenly spaced grid, plain white background"), prompt)
+        user_neg = _join(os.environ.get("SHEET_NEGATIVE", "cropped, overlapping characters, merged characters, text, watermark"), user_neg)
     pos = _join(os.environ.get("PROMPT_PREFIX"), prompt)
-    neg = _join(os.environ.get("NEGATIVE_PREFIX"), str(inp.get("negative_prompt") or ""))
+    neg = _join(os.environ.get("NEGATIVE_PREFIX"), user_neg)
     wf["6"] = {"class_type": "CLIPTextEncode", "inputs": {"text": pos, "clip": clip_ref}}
     wf["7"] = {"class_type": "CLIPTextEncode", "inputs": {"text": neg, "clip": clip_ref}}
 
@@ -365,7 +457,12 @@ def build_workflow(inp):
     images = []
     has_ref = mode != "generate"
     if has_ref:
-        ref = _compose_duo(img_a, img_b, W, H) if mode == "duo" else _fit(img_a, W, H, (255, 255, 255))
+        if sheet:
+            ref = _tile_character(img_a, sheet[0], sheet[1], sheet[2], sheet[3])
+        elif mode == "duo":
+            ref = _compose_duo(img_a, img_b, W, H)
+        else:
+            ref = _fit(img_a, W, H, (255, 255, 255))
         images.append({"name": REF_NAME, "image": _png_b64(ref)})
         wf["10"] = {"class_type": "LoadImage", "inputs": {"image": REF_NAME}}
         wf["11"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["10", 0], "vae": ["4", 2]}}
@@ -379,7 +476,9 @@ def build_workflow(inp):
     if img_pose is not None:
         skeleton = _truthy(inp.get("pose_is_skeleton"))
         # khung xương: nền đen; ảnh thường: nền trắng rồi để bộ tiền xử lý nhận diện người
-        pose_img = _fit(img_pose, W, H, (0, 0, 0) if skeleton else (255, 255, 255))
+        bg = (0, 0, 0) if skeleton else (255, 255, 255)
+        # sheet: kéo giãn đúng W×H để các ô khớp ô của ảnh nhân vật; chế độ khác: vừa khít, đệm màu nền
+        pose_img = _stretch(img_pose, W, H, bg) if sheet else _fit(img_pose, W, H, bg)
         images.append({"name": POSE_NAME, "image": _png_b64(pose_img)})
         wf["30"] = {"class_type": "LoadImage", "inputs": {"image": POSE_NAME}}
         pose_map = ["30", 0]
@@ -409,20 +508,28 @@ def build_workflow(inp):
     save_from = ["8", 0]
     if pixel:  # hạ về pixel ngay trong workflow -> ảnh trả về rất nhỏ
         method = os.environ.get("PIXEL_SCALE_METHOD", "nearest-exact")
-        pw, ph = _pixel_dims(ratio, int(_env_num("PIXEL_SIZE", 64, 16, 256, int)))
+        px = int(_env_num("PIXEL_SIZE", 64, 16, 256, int))
+        if sheet:  # mỗi ô thành px×px; cả sheet cùng tỷ lệ nên không cần cắt
+            pw, ph, crop = sheet[0] * px, sheet[1] * px, "disabled"
+        else:
+            (pw, ph), crop = _pixel_dims(ratio, px), "center"  # center: không méo khi tỷ lệ lệch nhẹ
         wf["12"] = {"class_type": "ImageScale", "inputs": {
             "image": ["8", 0], "upscale_method": method if method in SCALE_METHODS else "nearest-exact",
-            "width": pw, "height": ph, "crop": "center"}}  # crop=center: không bị méo khi tỷ lệ lệch nhẹ
+            "width": pw, "height": ph, "crop": crop}}
         save_from = ["12", 0]
     wf["9"] = {"class_type": "SaveImage", "inputs": {"filename_prefix": "rof_px" if pixel else "rof", "images": save_from}}
-    return wf, (images or None), seed
+    meta = None
+    if sheet:
+        meta = {"cols": sheet[0], "rows": sheet[1], "frames": sheet[2],
+                "cell": int(_env_num("PIXEL_SIZE", 64, 16, 256, int)) if pixel else sheet[3]}
+    return wf, (images or None), seed, meta
 
 
 def handler(job):
     inp = job.get("input") or {}
     if isinstance(inp, dict) and "workflow" not in inp and inp.get("prompt") is not None:
         try:
-            wf, images, seed = build_workflow(inp)
+            wf, images, seed, meta = build_workflow(inp)
         except ValueError as e:
             return {"error": str(e)}
         except Exception as e:  # noqa: BLE001 - lỗi bất ngờ khi xử lý ảnh vẫn trả về dạng lỗi của worker
@@ -433,6 +540,8 @@ def handler(job):
         res = _load_orig().handler({**job, "input": new_input})
         if isinstance(res, dict) and "error" not in res:
             res.setdefault("seed", seed)
+            if meta:
+                res.setdefault("sheet", meta)
         return res
     return _load_orig().handler(job)  # có sẵn workflow (hoặc input lạ): để worker gốc xử lý
 

@@ -119,8 +119,11 @@ Chỉ `prompt` là bắt buộc. Có `workflow` trong input thì worker gốc x�
 | `detail` | `image` | img2img từ ảnh mẫu (mức thay đổi thấp) để thêm hoặc đổi chi tiết |
 | `pose` | `image`, tuỳ chọn `pose_image` | img2img từ ảnh nhân vật, có `pose_image` thì dùng ControlNet OpenPose để đổi tư thế |
 | `duo` | `image` và `image2`, tuỳ chọn `pose_image` | Ghép hai nhân vật cạnh nhau thành một ảnh nền, rồi img2img (kèm OpenPose nếu có `pose_image`) |
+| `sheet` | `image` và `pose_sheet` (+ `cols`, `rows`, `frames`) | **Animation**: cả bộ frame trong **một** ảnh sprite sheet (xem bên dưới) |
 
 Các trường khác: `ratio` (`1:1`, `3:4`, `4:3`, `2:3`, `3:2`, `9:16`, `16:9`; bỏ trống = theo ảnh mẫu, `duo` = `3:2`, `generate` = `1:1`), `strength` (0–1, mức thay đổi so với ảnh mẫu, thấp = giữ nhiều), `pose_is_skeleton` (`true` nếu `pose_image` đã là ảnh khung xương OpenPose nền đen), `size` (`pixel64` hoặc `default`). Không có `mode` nhưng có `image` thì coi như `detail` (như phiên bản trước).
+
+**Chế độ `sheet` (animation trong một ảnh):** gửi `image` (nhân vật) và `pose_sheet` (một ảnh lưới `cols × rows` ô, mỗi ô là pose của một frame, đọc trái → phải, trên → dưới). Endpoint lát **cùng một nhân vật** vào từng ô của lưới rồi img2img kèm ControlNet OpenPose theo lưới pose, nên cả bộ frame được sinh trong **một lần**, nhân vật nhất quán hơn nhiều so với chạy từng frame. `frames` (mặc định `cols × rows`) là số ô thật sự dùng; ô thừa để trắng. Chỉ có `frames` thì lưới tự suy ra (ví dụ 8 → 4×2). Tối đa 16 ô, mỗi chiều ≤ 8; cạnh ô là bội số của 64 (tối đa 512) và ảnh sheet không vượt 1536 px mỗi chiều. `size: "pixel64"` cho ảnh có kích thước `(cols × 64) × (rows × 64)`, mỗi ô đúng 64×64, chia đều nên cắt frame không bị lệch. `pose_sheet` được **kéo giãn** đúng kích thước sheet nên cols/rows phải khớp với lưới thật của ảnh pose; `pose_is_skeleton: true` nếu các ô đã là khung xương nền đen. Kết quả có thêm khoá `sheet` (`cols`, `rows`, `frames`, `cell`) để cắt frame.
 
 **Giới hạn cần biết:** SDXL không "hiểu" ảnh mẫu như các model chỉnh ảnh. Nhân vật được giữ lại nhờ `strength` thấp (ảnh mẫu còn nhiều) và nhờ LoRA nhân vật; `strength` cao cho phép đổi pose nhiều nhưng nhân vật dễ lệch. Hãy chỉnh `strength` cho tới khi cân bằng. Ảnh mẫu có nền trong suốt sẽ được đặt lên nền trắng; sprite nhỏ (≤256 px) được phóng bằng nearest-neighbor để giữ pixel. Chế độ `duo` chất lượng kém ổn định nhất, nên thử nhiều seed.
 
@@ -139,7 +142,9 @@ Các trường khác: `ratio` (`1:1`, `3:4`, `4:3`, `2:3`, `3:2`, `9:16`, `16:9`
 | `LORA_STRENGTH` | `1.0` | Độ mạnh mặc định của LoRA |
 | `CONTROLNET_NAME` | file có `openpose` | Chọn ControlNet |
 | `CONTROL_STRENGTH` | `0.9` | Độ mạnh ControlNet |
-| `POSE_STRENGTH`, `DETAIL_STRENGTH`, `DUO_STRENGTH` | `0.75`, `0.45`, `0.8` | Mức thay đổi mặc định của từng chế độ |
+| `POSE_STRENGTH`, `DETAIL_STRENGTH`, `DUO_STRENGTH`, `SHEET_STRENGTH` | `0.75`, `0.45`, `0.8`, `0.8` | Mức thay đổi mặc định của từng chế độ |
+| `SHEET_PREFIX` | `character sprite sheet, the same character in every frame, evenly spaced grid, plain white background` | Ghép vào đầu prompt ở chế độ `sheet` |
+| `SHEET_NEGATIVE` | `cropped, overlapping characters, merged characters, text, watermark` | Ghép vào negative prompt ở chế độ `sheet` |
 | `IMG2IMG_DENOISE` | `0.65` | Mức thay đổi khi có `image` mà không có `mode` |
 | `PROMPT_PREFIX` | *(trống)* | Ghép vào đầu prompt, ví dụ `pixel art, game sprite,` hoặc từ kích hoạt LoRA |
 | `NEGATIVE_PREFIX` | *(trống)* | Ghép vào đầu negative prompt |
